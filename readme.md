@@ -21,22 +21,65 @@ images leaving the premises, and it keeps working when the internet does not.
 
 ## What it does
 
-* **Finds vehicles** on any camera you can point at it — a CCTV or Wi-Fi camera over
-  RTSP, a USB or built-in camera, a phone running IP Webcam, or a recorded video file for
-  demos and tuning. It will find cameras on your network for you and write their
-  addresses.
+### Watching
+
+* **Any camera you can point at it.** A CCTV or Wi-Fi camera over RTSP, a USB or built-in
+  camera, a phone running IP Webcam, or a recorded video file for demos and tuning. It
+  will **find cameras on your network for you** (`carwash camera discover`) and **write
+  their address** from the make, the IP and the login (`carwash camera url`) — including
+  escaping the password, the detail that silently breaks hand-typed addresses.
 * **Follows each vehicle** through its whole visit, so one car produces one record even
-  when staff walk in front of the camera.
-* **Decides whether it was washed** from where it stood and what happened around it, then
-  shows a person the evidence and lets them confirm or reject it in one click.
+  when staff walk in front of the camera. Confirm/retire hysteresis in both directions: a
+  flicker is never an arrival, and a dropped frame is never a departure.
+* **Knows a bus from a motorcycle**, and prices accordingly, from the vehicle class the
+  detector reported.
+
+### Deciding and charging
+
+* **Decides whether it was washed** from where the vehicle stood and what happened around
+  it — three independent signals, two of which must agree, with bay dwell required — then
+  shows a person the evidence and lets them confirm or reject in one click.
 * **Charges for the service, not for the time.** A car that waits twenty minutes and is
   never touched owes nothing.
-* **Bills in your currency** — Tanzanian shillings, dollars, anything — with correct
-  rounding and exact arithmetic.
-* **Keeps a record** of every vehicle, every amount and every decision, with who made it,
-  exportable as CSV.
-* **Runs from a browser.** Live camera view, a queue of cars to confirm and collect, and a
-  setup screen. Nothing to learn beyond "Confirm wash" and "Mark paid".
+* **Bills in your currency** — Tanzanian shillings, dollars, anything — with each
+  currency's correct number of decimal places, its customary cash rounding, and exact
+  integer arithmetic throughout. Keep a price list in USD and bill in TZS at your own rate
+  if you like.
+* **Locks the price once money has changed hands.** A paid job cannot be quietly re-priced
+  into a different number; the payment has to be reversed first, and that reversal is
+  recorded. Takings reported yesterday still add up today.
+* **Keeps a record** of every vehicle, every amount and every decision, with who made it
+  and when, append-only, exportable as CSV.
+
+### Not failing quietly
+
+The version this replaced ran for months, showed a live video window, printed no errors
+and recorded **zero cars**. Everything below exists because of that.
+
+* **The model is verified, not assumed.** Size and SHA-256 checked before it is trusted; a
+  half-finished download is deleted rather than kept, and a model that emits nonsense
+  raises an error instead of finding nothing for ever.
+* **No silent downgrade.** `onnx` means ONNX or an error. The motion fallback, when you
+  ask for it, says in the interface that it cannot tell a car from a person.
+* **A camera that freezes is an alarm, not a still life.** If the picture stops, the
+  vehicles being watched are closed out and sent to *Needs review* marked *evidence
+  incomplete*, rather than one car staying pinned to the forecourt all night.
+* **Diagnostics that name the thing to go and check.** Tell it whether the camera is on
+  Wi-Fi, a cable or USB and the system check sends you to the signal, the cable or the
+  program holding the device — and warns about a camera that keeps reconnecting *before*
+  it drops out overnight and leaves a shift unbilled.
+* **One command to check it all.** `carwash doctor` inspects every part that can fail
+  silently and says what to do about each failure.
+
+### Running it
+
+* **From a browser.** Live camera view, a queue of cars to confirm and collect, reports,
+  and a setup screen. Nothing to learn beyond "Confirm wash" and "Mark paid".
+* **On one computer on site**, on any machine from roughly 2018 onwards, using about a
+  quarter of one core. No GPU.
+* **Everything the interface does is a REST call**, documented at `/docs` while running,
+  so a till or a phone app can do the same.
+
 
 ---
 
@@ -254,7 +297,7 @@ CARWASH_CAMERA_SOURCE="rtsp://cam/stream" CARWASH_SERVER_PORT=9000 carwash run
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                                   # 536 tests, about two minutes
+pytest -q                                   # 625 tests, about three minutes
 pytest -q -m "not model"                    # skip tests needing the model file
 pytest -q --cov=carwash --cov-report=term-missing
 ```
@@ -276,13 +319,14 @@ carwash/
   wash.py         evidence gathering and the wash verdict
   modeldl.py      verified model downloads
   detection/      Detector protocol; ONNX and motion backends
-  camera.py       USB, RTSP, HTTP and file sources
+  camera.py       USB, RTSP, HTTP and file sources; finding network
+                  cameras and building their addresses
   plates.py       PlateReader protocol; manual by default
   render.py       drawing the operator's view
   pipeline.py     orchestration and the job state machine
   api.py          REST endpoints, MJPEG stream, static GUI
   web/            the interface: three files, no build step
-tests/            536 tests
+tests/            625 tests, 93% coverage
 docs/             diagnosis, architecture, operations, roadmap
 legacy/           the original implementation, kept for reference
 ```
