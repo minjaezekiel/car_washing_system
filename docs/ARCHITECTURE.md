@@ -93,7 +93,7 @@ The original used a `maxsize=1` queue with `if not queue.full()`, which blocks t
 | `wash.py` | Evidence gathering and the wash verdict | `config`, `models`, cv2 |
 | `modeldl.py` | Verified model download | nothing but stdlib |
 | `detection/` | `Detector` protocol, ONNX and motion backends | `models`, `modeldl` |
-| `camera.py` | Source classification, capture thread, reconnection | `config`, `models` |
+| `camera.py` | Source classification, capture thread, reconnection, network-camera discovery and address building | `config`, `models` |
 | `plates.py` | `PlateReader` protocol, null and OCR backends | `models` |
 | `render.py` | Drawing the operator's view | `models`, `zones` |
 | `pipeline.py` | Orchestration and the job state machine | everything above |
@@ -107,6 +107,26 @@ that decide money are directly unit-testable.
 ---
 
 ## Key decisions
+
+### Wi-Fi is not a transport this code knows about
+
+A Wi-Fi camera joins the network over its radio and then serves video at an `rtsp://` or
+`http://` address, exactly as a wired one does. By the time a frame reaches OpenCV the
+radio is long gone, so there is no Wi-Fi code path, and inventing one would be theatre.
+
+What there is instead, in `camera.py`: `discover_network_cameras` (an ONVIF WS-Discovery
+probe on the local network — stdlib sockets, no new dependency, replies parsed with a
+regular expression rather than handed to an XML parser), `STREAM_TEMPLATES` (address
+recipes per manufacturer, with the password percent-escaped, because camera passwords are
+full of `@` and `/`), and a `connection` field recording whether the camera is USB, Wi-Fi
+or wired. That field changes no behaviour — it changes the advice in the system check,
+which is what an operator actually lacks when the forecourt camera drops.
+
+Bluetooth is rejected at parse time with an explanation. It has no live-video profile in
+current use and nowhere near the bandwidth; a camera advertising Bluetooth uses it to pair
+and configure, after which the video comes over Wi-Fi. Accepting `bluetooth://` and failing
+later with "could not open camera" would be exactly the quiet wrongness this rebuild
+exists to remove.
 
 ### Why YOLOv10n on ONNX Runtime
 

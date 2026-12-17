@@ -79,7 +79,9 @@ document.querySelectorAll('.tab').forEach((tab) => {
     tab.classList.add('is-active');
     $(`view-${tab.dataset.view}`).classList.add('is-active');
     if (tab.dataset.view === 'jobs') loadJobs();
-    if (tab.dataset.view === 'setup') { loadDoctor(); refreshZoneStill(); }
+    if (tab.dataset.view === 'setup') {
+      loadDoctor(); refreshZoneStill(); loadCameraMakes();
+    }
   });
 });
 
@@ -545,6 +547,82 @@ $('btnProbe').addEventListener('click', async () => {
       list.append(button);
     });
   } catch (error) { list.replaceChildren(el('p', 'hint', error.message)); }
+});
+
+/* A Wi-Fi camera is a network camera: it has an address, and the only hard parts are
+   finding it and writing that address. These two buttons do both. */
+
+let CAMERA_MAKES = [];
+
+async function loadCameraMakes() {
+  const select = $('camMake');
+  if (select.options.length) return;
+  try {
+    const data = await api('/api/cameras/makes');
+    CAMERA_MAKES = data.makes;
+    data.makes.forEach((make) => {
+      const option = document.createElement('option');
+      option.value = make.brand;
+      option.textContent = make.label;
+      select.append(option);
+    });
+    showMakeNote();
+  } catch { /* the builder is a convenience; an address can be typed by hand */ }
+}
+
+function showMakeNote() {
+  const make = CAMERA_MAKES.find((m) => m.brand === $('camMake').value);
+  $('camMakeNote').textContent = make
+    ? [make.notes, `Looks like: ${make.example}`].filter(Boolean).join('  ')
+    : '';
+}
+
+$('camMake').addEventListener('change', showMakeNote);
+
+$('btnBuildUrl').addEventListener('click', async () => {
+  const host = $('camHost').value.trim();
+  if (!host) { toast("Enter the camera's address on your network", 'err'); return; }
+  try {
+    const data = await api('/api/cameras/url', {
+      method: 'POST',
+      body: JSON.stringify({
+        brand: $('camMake').value,
+        host,
+        username: $('camUser').value,
+        password: $('camPass').value,
+      }),
+    });
+    $('cameraSource').value = data.source;
+    toast('Address built — press Connect to use it', 'ok');
+  } catch (error) { toast(error.message, 'err'); }
+});
+
+$('btnFindNetwork').addEventListener('click', async () => {
+  const button = $('btnFindNetwork');
+  const list = $('cameraList');
+  button.disabled = true;
+  $('findHint').textContent = 'Asking every camera on this network to answer…';
+  list.replaceChildren();
+  try {
+    const data = await api('/api/cameras/discover?timeout=4');
+    $('findHint').textContent = data.note;
+    if (!data.found.length) {
+      list.append(el('p', 'hint', "Nothing answered. Find the camera's address in your "
+        + 'router or its own app, then build it below.'));
+    }
+    data.found.forEach((camera) => {
+      const label = `${camera.name || camera.hardware || 'camera'} · ${camera.address}`;
+      const choose = el('button', 'btn btn-ghost btn-sm', label);
+      choose.title = `Tries ${camera.likely_source}. The manual has the exact address.`;
+      choose.onclick = () => { $('cameraSource').value = camera.likely_source; };
+      list.append(choose);
+    });
+  } catch (error) {
+    $('findHint').textContent = '';
+    list.replaceChildren(el('p', 'hint', error.message));
+  } finally {
+    button.disabled = false;
+  }
 });
 
 /* ---------------------------------------------------------------- setup: zones */

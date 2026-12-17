@@ -140,10 +140,29 @@
           <button class="btn" id="btnSaveCamera">Connect</button>
         </div>
         <p class="hint">A number for a USB or built-in camera, an <code>rtsp://</code> or
-           <code>http://</code> address for a CCTV camera, or the path to a video file.</p>
+           <code>http://</code> address for a CCTV camera — Wi-Fi and wired cameras both
+           use an address like that — or the path to a video file. Bluetooth cannot carry
+           video: it only pairs a camera, after which the picture comes over Wi-Fi.</p>
       </div>
       <div id="cameraList" class="camera-list"></div>
-      <button class="btn btn-ghost" id="btnProbe">Find cameras</button>
+      <div class="row">
+        <button class="btn btn-ghost" id="btnProbe">Find cameras plugged in</button>
+        <button class="btn btn-ghost" id="btnFindNetwork">Find cameras on the network</button>
+      </div>
+      <p class="hint" id="findHint"></p>
+      <div class="field">
+        <label for="camMake">Write a camera's address</label>
+        <div class="row">
+          <select id="camMake"></select>
+          <input type="text" id="camHost" placeholder="192.168.1.50">
+        </div>
+        <div class="row">
+          <input type="text" id="camUser" placeholder="username">
+          <input type="password" id="camPass" placeholder="password">
+          <button class="btn" id="btnBuildUrl">Build</button>
+        </div>
+        <p class="hint" id="camMakeNote"></p>
+      </div>
     </div>
 
     <div class="panel zone-panel">

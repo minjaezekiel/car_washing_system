@@ -286,6 +286,82 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_camera(args: argparse.Namespace) -> int:
+    """Find cameras, and write their addresses, without reading a manual."""
+    from .camera import (STREAM_TEMPLATES, CameraError, build_stream_url,
+                         discover_network_cameras, infer_connection, probe_sources)
+
+    settings = load_settings(Path(args.config) if args.config else None)
+
+    if args.action == "list":
+        camera = settings.camera
+        attached = (infer_connection(camera.source) if camera.connection == "auto"
+                    else camera.connection)
+        print("\n  Configured:")
+        print(f"    {camera.name:16} {attached:9} {camera.source}")
+        print("\n  Plugged into this machine:")
+        local = probe_sources()
+        for device in local:
+            print(f"    {device['spec']:16} usb       "
+                  f"{device.get('resolution', 'camera')}")
+        if not local:
+            print("    none found")
+        print()
+        return 0
+
+    if args.action == "makes":
+        print("\n  Address recipes for common makes. Wi-Fi and wired models of the "
+              "same\n  range use the same address.\n")
+        for template in STREAM_TEMPLATES.values():
+            print(f"    {template.brand:12} {template.label}")
+            print(f"      {template.build('CAMERA-IP', username='USER', password='PASS')}")
+            if template.notes:
+                print(f"      {template.notes}")
+        print("\n  Bluetooth is not in this list because Bluetooth cannot carry video."
+              "\n  It pairs and configures a camera; the video then comes over Wi-Fi at"
+              "\n  one of the addresses above.\n")
+        return 0
+
+    if args.action == "url":
+        if not args.brand or not args.host:
+            print("camera url needs --brand and --host "
+                  f"(makes: {', '.join(sorted(STREAM_TEMPLATES))})", file=sys.stderr)
+            return 2
+        try:
+            url = build_stream_url(args.brand, args.host, username=args.username or "",
+                                   password=args.password or "", port=args.port,
+                                   channel=args.channel)
+        except CameraError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(url)
+        return 0
+
+    # discover
+    print(f"\n  Looking for network cameras for {args.timeout:.0f}s "
+          "(Wi-Fi and wired both answer)...\n")
+    found = discover_network_cameras(timeout=args.timeout)
+    if not found:
+        print("  None answered.\n")
+        print("  That does not mean there are none. A camera will not answer if it is")
+        print("  on another subnet, on a guest network that blocks multicast, or does")
+        print("  not speak ONVIF. Find its IP address in your router or its own app,")
+        print("  then: carwash camera url --brand <make> --host <ip> --username ...\n")
+        print(f"  Known makes: {', '.join(sorted(STREAM_TEMPLATES))}\n")
+        return 0
+    for entry in found:
+        label = entry["name"] or entry["hardware"] or "camera"
+        print(f"    {entry['address']:16} {label}")
+        if entry["location"]:
+            print(f"      location: {entry['location']}")
+        for url in entry["service_urls"]:
+            print(f"      onvif:    {url}")
+        print(f"      try:      {entry['likely_source']}")
+    print("\n  The video address is often not the one above — check the camera's manual")
+    print("  or app, or try 'carwash camera makes' for your make.\n")
+    return 0
+
+
 def cmd_config(args: argparse.Namespace) -> int:
     """Show or initialise the settings file."""
     path = Path(args.config) if args.config else DEFAULT_CONFIG_PATH
@@ -349,6 +425,22 @@ def build_parser() -> argparse.ArgumentParser:
     model.add_argument("model_action", choices=["list", "fetch", "verify"])
     model.add_argument("name", nargs="?", help="model name (default: the configured one)")
     model.set_defaults(func=cmd_model)
+
+    camera = sub.add_parser("camera", help="find cameras and build their addresses")
+    camera.add_argument("action", choices=["list", "discover", "makes", "url"],
+                        help="list: what is configured and plugged in; "
+                             "discover: find network cameras; "
+                             "makes: address recipes; url: build one")
+    camera.add_argument("--brand", help="for 'url': the make, e.g. hikvision")
+    camera.add_argument("--host", help="for 'url': the camera's IP address")
+    camera.add_argument("--username", help="for 'url'")
+    camera.add_argument("--password", help="for 'url'")
+    camera.add_argument("--port", type=int, help="for 'url': if not the default")
+    camera.add_argument("--channel", type=int, default=1,
+                        help="for 'url': which channel on a recorder (default 1)")
+    camera.add_argument("--timeout", type=float, default=4.0,
+                        help="for 'discover': seconds to wait for replies")
+    camera.set_defaults(func=cmd_camera)
 
     export = sub.add_parser("export", help="export records as CSV")
     export.add_argument("--date", help="YYYY-MM-DD (default: all records)")

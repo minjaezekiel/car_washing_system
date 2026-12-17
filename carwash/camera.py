@@ -1,8 +1,23 @@
 """Frame capture.
 
 Handles the "connect to any camera available on site" part of the brief: a USB or
-built-in camera by index, a CCTV stream by RTSP/HTTP URL, or a video file (which is what
-makes the whole system demonstrable and testable without hardware).
+built-in camera by index, a network camera by RTSP/HTTP URL, or a video file (which is
+what makes the whole system demonstrable and testable without hardware).
+
+**Wi-Fi cameras** need nothing special here. A Wi-Fi camera is a network camera: it joins
+the network over its radio and then serves video at an ``rtsp://`` or ``http://``
+address, exactly as a wired one does, and no software on this side can tell the
+difference. What a forecourt owner actually needs is help *finding* the camera and
+*writing its address*, so this module provides :func:`discover_network_cameras` (ONVIF
+discovery over the local network) and :func:`build_stream_url` (address recipes for the
+common makes).
+
+**Bluetooth cameras** do not exist in any useful sense, and this module says so rather
+than pretending. Bluetooth has no standard profile for live video in current use and
+nothing like the bandwidth; where a camera advertises Bluetooth — an action camera, a
+doorbell during setup — it is used to pair and configure the device, after which the
+video comes over Wi-Fi. A ``bluetooth://`` source is therefore rejected at parse time
+with an explanation of what to use instead.
 
 Two defects from the original are fixed here.
 
@@ -25,12 +40,16 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import socket
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 import cv2
 import numpy as np
@@ -40,7 +59,9 @@ from .models import utcnow
 
 log = logging.getLogger(__name__)
 
-__all__ = ["CameraSource", "FrameGrabber", "Frame", "CameraError", "SourceKind"]
+__all__ = ["CameraSource", "FrameGrabber", "Frame", "CameraError", "SourceKind",
+           "CONNECTIONS", "StreamTemplate", "STREAM_TEMPLATES", "build_stream_url",
+           "discover_network_cameras", "infer_connection", "probe_sources"]
 
 
 class CameraError(RuntimeError):
@@ -95,6 +116,9 @@ class CameraSource:
         if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
             return cls(text, SourceKind.DEVICE, name)
         lowered = text.lower()
+        scheme = lowered.split("://", 1)[0] if "://" in lowered else ""
+        if scheme in _BLUETOOTH_SCHEMES:
+            raise CameraError(f"{spec!r}: {_BLUETOOTH_EXPLANATION}")
         if "://" in lowered:
             return cls(text, SourceKind.STREAM, name)
         path = Path(text).expanduser()
@@ -104,6 +128,240 @@ class CameraSource:
                 f"not exist as a file"
             )
         return cls(str(path), SourceKind.FILE, name)
+
+
+# -- how a camera is attached ------------------------------------------------------
+
+#: Ways a camera can be attached, as far as this code is concerned.
+#:
+#: Wi-Fi and Ethernet are deliberately the same thing to the capture code: both arrive as
+#: a network stream at an ``rtsp://`` or ``http://`` address, and OpenCV cannot tell them
+#: apart. Recording which one it is anyway is worth it, because the advice differs — a
+#: Wi-Fi camera that drops twice an hour has a signal problem, a wired one has a cable
+#: problem, and telling someone to check the wrong one wastes an afternoon.
+CONNECTIONS: tuple[str, ...] = ("auto", "usb", "wifi", "ethernet", "file")
+
+#: Schemes people try when they assume Bluetooth carries video. It does not; see
+#: :func:`CameraSource.parse`.
+_BLUETOOTH_SCHEMES = ("bluetooth", "bt", "ble", "rfcomm", "obex", "a2dp")
+
+_BLUETOOTH_EXPLANATION = (
+    "Bluetooth cannot carry a camera feed. Bluetooth is used to *pair* and control a "
+    "camera (a GoPro or an action camera, say); the video itself then comes over Wi-Fi "
+    "at an http:// or rtsp:// address, which is what belongs here. Pair the camera in "
+    "your system's Bluetooth settings, turn on its Wi-Fi or streaming mode, and use the "
+    "address it gives you. A phone can also be used as a camera over Wi-Fi with an app "
+    "such as IP Webcam or DroidCam."
+)
+
+
+def infer_connection(spec: str) -> str:
+    """Guess how a camera is attached, from its source string."""
+    text = str(spec).strip().lower()
+    if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
+        return "usb"
+    if "://" in text:
+        # A network stream. Which radio it travels over is invisible from here, so this
+        # reports the honest answer rather than guessing between wifi and ethernet.
+        return "network"
+    return "file"
+
+
+@dataclass(frozen=True, slots=True)
+class StreamTemplate:
+    """A recipe for one manufacturer's stream address."""
+
+    brand: str
+    label: str
+    template: str
+    port: int
+    notes: str = ""
+
+    def build(self, host: str, *, username: str = "", password: str = "",
+              port: int | None = None, channel: int = 1) -> str:
+        """Fill the recipe in, escaping the username and password properly."""
+        credentials = ""
+        if username or password:
+            credentials = (f"{quote(username, safe='')}:"
+                           f"{quote(password, safe='')}@")
+        return self.template.format(
+            credentials=credentials, host=host.strip(), port=port or self.port,
+            channel=int(channel), channel2=f"{int(channel):02d}",
+            channel_hik=f"{int(channel)}01")
+
+
+#: Address recipes for cameras people actually buy. A Wi-Fi camera and a wired one from
+#: the same range use the same address, so these cover both.
+#:
+#: These are a starting point, not gospel: firmware changes paths, and the only authority
+#: is the camera's own manual or its ONVIF service. Anything not listed here can be
+#: entered as a full address, and :func:`discover_network_cameras` will often find it.
+STREAM_TEMPLATES: dict[str, StreamTemplate] = {
+    t.brand: t for t in (
+        StreamTemplate("hikvision", "Hikvision / HiLook",
+                       "rtsp://{credentials}{host}:{port}/Streaming/Channels/"
+                       "{channel_hik}", 554,
+                       "Channel 1 main stream. Use 102 for the smaller sub-stream."),
+        StreamTemplate("dahua", "Dahua / Amcrest / Lorex",
+                       "rtsp://{credentials}{host}:{port}/cam/realmonitor"
+                       "?channel={channel}&subtype=0", 554,
+                       "subtype=1 is the smaller sub-stream."),
+        StreamTemplate("reolink", "Reolink",
+                       "rtsp://{credentials}{host}:{port}/h264Preview_{channel2}_main",
+                       554, "Use _sub instead of _main for the smaller stream."),
+        StreamTemplate("tapo", "TP-Link Tapo / Kasa",
+                       "rtsp://{credentials}{host}:{port}/stream1", 554,
+                       "Create a camera account in the Tapo app first; your TP-Link "
+                       "login will not work."),
+        StreamTemplate("axis", "Axis",
+                       "rtsp://{credentials}{host}:{port}/axis-media/media.amp", 554),
+        StreamTemplate("foscam", "Foscam",
+                       "rtsp://{credentials}{host}:{port}/videoMain", 554),
+        StreamTemplate("uniview", "Uniview",
+                       "rtsp://{credentials}{host}:{port}/media/video{channel}", 554),
+        StreamTemplate("onvif", "Any ONVIF camera",
+                       "rtsp://{credentials}{host}:{port}/onvif1", 554,
+                       "Many ONVIF cameras answer on /onvif1 or /onvif2. If not, run "
+                       "the discovery command and read the address it reports."),
+        StreamTemplate("ip_webcam", "Android phone, IP Webcam app",
+                       "http://{credentials}{host}:{port}/video", 8080,
+                       "Start the app's server, then use the address it shows. A spare "
+                       "phone on a charger makes a perfectly good Wi-Fi camera."),
+        StreamTemplate("droidcam", "Android or iPhone, DroidCam app",
+                       "http://{host}:{port}/video", 4747),
+        StreamTemplate("mjpeg", "Generic MJPEG over HTTP",
+                       "http://{credentials}{host}:{port}/video.mjpg", 80),
+        StreamTemplate("rtsp", "Generic RTSP",
+                       "rtsp://{credentials}{host}:{port}/", 554,
+                       "The path after the port comes from the camera's manual."),
+    )
+}
+
+
+def build_stream_url(brand: str, host: str, *, username: str = "", password: str = "",
+                     port: int | None = None, channel: int = 1) -> str:
+    """Build a stream address for a known make of camera.
+
+    Saves someone hunting through a manual for the one line that matters. The password is
+    percent-escaped, which matters more than it sounds: camera passwords are full of
+    ``@`` and ``/``, and an unescaped one produces an address that silently points
+    somewhere else.
+    """
+    key = str(brand).strip().lower().replace("-", "_").replace(" ", "_")
+    template = STREAM_TEMPLATES.get(key)
+    if template is None:
+        raise CameraError(
+            f"unknown camera make {brand!r}. Known: {', '.join(sorted(STREAM_TEMPLATES))}"
+            ". Any other camera can be entered as a full rtsp:// or http:// address.")
+    if not str(host).strip():
+        raise CameraError("a camera address needs a host: its IP address on your network")
+    return template.build(host, username=username, password=password, port=port,
+                          channel=channel)
+
+
+_WS_DISCOVERY_ADDRESS = ("239.255.255.250", 3702)
+
+_WS_DISCOVERY_PROBE = (
+    '<?xml version="1.0" encoding="UTF-8"?>'
+    '<e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" '
+    'xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" '
+    'xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" '
+    'xmlns:dn="http://www.onvif.org/ver10/network/wsdl">'
+    "<e:Header>"
+    "<w:MessageID>uuid:{message_id}</w:MessageID>"
+    "<w:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To>"
+    "<w:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action>"
+    "</e:Header>"
+    "<e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body>"
+    "</e:Envelope>"
+)
+
+_XADDRS = re.compile(r"<[^<>]*XAddrs[^<>]*>(.*?)</[^<>]*XAddrs[^<>]*>",
+                     re.IGNORECASE | re.DOTALL)
+_SCOPES = re.compile(r"<[^<>]*Scopes[^<>]*>(.*?)</[^<>]*Scopes[^<>]*>",
+                     re.IGNORECASE | re.DOTALL)
+
+
+def _parse_discovery_reply(payload: str, sender: str) -> dict[str, Any] | None:
+    """Pull the useful parts out of one ONVIF discovery reply.
+
+    Parsed with regular expressions rather than an XML parser on purpose: this is
+    unvalidated data from whatever answered on the local network, and there is no reason
+    to hand it to a parser when two fields are wanted.
+    """
+    addresses = [a for match in _XADDRS.findall(payload)
+                 for a in match.split() if a.strip()]
+    scopes = [s for match in _SCOPES.findall(payload)
+              for s in match.split() if s.strip()]
+
+    def scope_value(key: str) -> str:
+        marker = f"/{key}/"
+        for scope in scopes:
+            if marker in scope:
+                return unquote(scope.split(marker, 1)[1]).strip()
+        return ""
+
+    if not addresses and not scopes:
+        return None
+    return {
+        "address": sender,
+        "service_urls": addresses,
+        "name": scope_value("name") or scope_value("hardware"),
+        "hardware": scope_value("hardware"),
+        "location": scope_value("location"),
+        # The ONVIF service address is not the video address; the camera has to be asked
+        # for that, and asking needs credentials. Offering the usual guess is more honest
+        # than implying this is the stream.
+        "likely_source": f"rtsp://{sender}:554/",
+        "note": "ONVIF camera. Its video address comes from the camera's manual or its "
+                "own app; the address above is a common default.",
+    }
+
+
+def discover_network_cameras(timeout: float = 3.0,
+                             probes: int = 2) -> list[dict[str, Any]]:
+    """Find ONVIF cameras on the local network, Wi-Fi or wired.
+
+    Sends a WS-Discovery probe to the standard multicast group and collects whatever
+    answers for ``timeout`` seconds. Needs no credentials, no cloud account and no extra
+    dependency; most CCTV and Wi-Fi cameras sold in the last decade answer it.
+
+    Returns one entry per camera, deduplicated by address. An empty list is a normal
+    result: the camera may be on another subnet, on a guest Wi-Fi network that blocks
+    multicast, or simply not ONVIF.
+    """
+    found: dict[str, dict[str, Any]] = {}
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        sock.settimeout(0.4)
+        sock.bind(("", 0))
+        for _ in range(max(1, int(probes))):
+            probe = _WS_DISCOVERY_PROBE.format(message_id=uuid.uuid4())
+            try:
+                sock.sendto(probe.encode("utf-8"), _WS_DISCOVERY_ADDRESS)
+            except OSError as exc:
+                raise CameraError(
+                    f"could not send a discovery probe on this network ({exc}). "
+                    "Some networks block multicast; enter the camera's address by hand."
+                ) from exc
+
+        deadline = time.monotonic() + max(0.5, float(timeout))
+        while time.monotonic() < deadline:
+            try:
+                payload, (sender, _port) = sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            entry = _parse_discovery_reply(
+                payload.decode("utf-8", errors="replace"), sender)
+            if entry and sender not in found:
+                found[sender] = entry
+    finally:
+        sock.close()
+    return sorted(found.values(), key=lambda e: e["address"])
 
 
 @dataclass

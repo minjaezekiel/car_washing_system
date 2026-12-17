@@ -34,6 +34,16 @@ class CameraSettings:
     #: CCTV stream, or a path to a video file (useful for demos and tests).
     source: str = "0"
     name: str = "Main camera"
+    #: How this camera is attached: ``"auto"`` (work it out from the source),
+    #: ``"usb"``, ``"wifi"``, ``"ethernet"`` or ``"file"``.
+    #:
+    #: Wi-Fi and Ethernet cameras are identical to the capture code — both are a network
+    #: stream at an ``rtsp://`` or ``http://`` address, and nothing on this side can tell
+    #: them apart. Saying which it is changes no behaviour but a great deal of advice: a
+    #: Wi-Fi camera on a forecourt that drops twice an hour has a signal problem, a wired
+    #: one has a cable problem, and the doctor should not guess. Bluetooth is not an
+    #: option because Bluetooth cannot carry video; see ``carwash/camera.py``.
+    connection: str = "auto"
     width: int = 1280
     height: int = 720
     #: Re-open a dropped stream with exponential backoff between these bounds.
@@ -300,7 +310,44 @@ def load_settings(path: str | Path | None = None,
             raise ValueError(f"{config_path} must contain a JSON object")
         _apply_mapping(settings, data)
     _apply_env(settings, environ)
+    _validate_connection(settings.camera)
     return settings
+
+
+def _validate_connection(camera: CameraSettings) -> None:
+    """Check ``connection`` against the source it claims to describe.
+
+    A mismatch is almost always a copied-and-edited settings file, and it matters because
+    every piece of troubleshooting advice downstream reads this field.
+    """
+    from .camera import CONNECTIONS, infer_connection
+
+    value = str(camera.connection or "auto").strip().lower()
+    if value not in CONNECTIONS:
+        if value in {"bluetooth", "bt", "ble"}:
+            raise ValueError(
+                f"camera {camera.name!r}: Bluetooth cannot carry a camera feed. It is "
+                "used to pair and configure a camera; the video then comes over Wi-Fi at "
+                "an http:// or rtsp:// address. Set connection to 'wifi' and put that "
+                "address in source.")
+        raise ValueError(
+            f"camera {camera.name!r}: connection must be one of "
+            f"{', '.join(CONNECTIONS)}, not {value!r}")
+    camera.connection = value
+    if value == "auto":
+        return
+
+    actual = infer_connection(camera.source)
+    expected = {"usb": "usb", "file": "file",
+                "wifi": "network", "ethernet": "network"}[value]
+    if actual != expected:
+        looks_like = {"usb": "a USB or built-in camera index",
+                      "network": "a network address",
+                      "file": "a file path"}[actual]
+        raise ValueError(
+            f"camera {camera.name!r}: connection is {value!r} but its source "
+            f"{camera.source!r} is {looks_like}. A Wi-Fi or Ethernet camera needs its "
+            "rtsp:// or http:// address here; a USB camera needs a number such as '0'.")
 
 
 def save_settings(settings: Settings, path: str | Path | None = None) -> Path:

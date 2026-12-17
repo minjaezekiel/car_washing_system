@@ -21,8 +21,10 @@ images leaving the premises, and it keeps working when the internet does not.
 
 ## What it does
 
-* **Finds vehicles** on any camera you can point at it — a CCTV camera over RTSP, a USB
-  or built-in camera, or a recorded video file for demos and tuning.
+* **Finds vehicles** on any camera you can point at it — a CCTV or Wi-Fi camera over
+  RTSP, a USB or built-in camera, a phone running IP Webcam, or a recorded video file for
+  demos and tuning. It will find cameras on your network for you and write their
+  addresses.
 * **Follows each vehicle** through its whole visit, so one car produces one record even
   when staff walk in front of the camera.
 * **Decides whether it was washed** from where it stood and what happened around it, then
@@ -65,6 +67,18 @@ your CCTV camera's address:
 ```
 rtsp://username:password@192.168.1.50:554/Streaming/Channels/102
 ```
+
+A Wi-Fi camera and a wired one are the same thing here: both have an address like that.
+If you do not know it, press **Find cameras on the network**, or build it from the make:
+
+```bash
+carwash camera discover
+carwash camera url --brand hikvision --host 192.168.1.50 --username admin --password '…'
+```
+
+Bluetooth cannot carry video — it only pairs a camera, after which the picture comes over
+Wi-Fi — so there is nothing to connect by Bluetooth, and saying so is more useful than
+offering an option that cannot work.
 
 **2. Draw the wash bay.** Setup › Wash bay areas. Click corners around the area where cars
 are actually washed, then **Add area** and **Save areas**.
@@ -188,7 +202,7 @@ model that produces nonsense raises an error instead of quietly finding nothing.
 | One car recorded twice | Raise `tracker.max_age_s` — staff are probably blocking the view |
 | Washes not detected | Read the reasons on the job; they name the failing signal and its threshold |
 | Everything marked washed | Raise `wash.min_bay_seconds`, or `min_signals` to 3 |
-| Camera will not connect | Test the address in VLC or `ffprobe` first |
+| Camera will not connect | `carwash camera discover` to find it, then test the address in VLC or `ffprobe` |
 
 Full troubleshooting is in [docs/OPERATIONS.md](docs/OPERATIONS.md#when-something-is-wrong).
 
@@ -222,6 +236,7 @@ showing the automatic verdict matches what actually happened at your site.
 carwash run [--camera SRC] [--host H] [--port P] [--open]   start monitoring
 carwash doctor                                               check everything
 carwash model list | fetch | verify                          manage the model
+carwash camera list | discover | makes | url                 find cameras
 carwash export [--date YYYY-MM-DD] [-o FILE]                 export records
 carwash config show | init | currencies                      settings
 carwash import-legacy PATH                                   import old records

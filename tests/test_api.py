@@ -437,3 +437,109 @@ class TestSettledJobsOverHttp:
                                 json={"plate_number": "t 123 abc"})
         assert response.status_code == 200
         assert response.json()["plate_number"] == "T123ABC"
+
+
+class TestCameraConnections:
+    """Finding cameras and writing their addresses, from the Setup tab."""
+
+    def test_the_camera_reports_how_it_is_attached(self, idle_client):
+        body = idle_client.get("/api/cameras").json()
+        assert body["connection"] == "auto"
+        assert body["attached_as"] in ("usb", "network", "file")
+
+    def test_the_makes_list_includes_an_example_address(self, idle_client):
+        makes = idle_client.get("/api/cameras/makes").json()
+        brands = {m["brand"]: m for m in makes["makes"]}
+        assert brands["hikvision"]["example"].startswith("rtsp://")
+        assert "Bluetooth cannot carry" in makes["bluetooth"]
+
+    def test_an_address_can_be_built_from_a_make_and_a_host(self, idle_client):
+        body = idle_client.post("/api/cameras/url", json={
+            "brand": "reolink", "host": "192.168.1.51",
+            "username": "view", "password": "p@ss"}).json()
+        assert body["source"] == "rtsp://view:p%40ss@192.168.1.51:554/h264Preview_01_main"
+
+    def test_an_unknown_make_is_a_clear_400(self, idle_client):
+        response = idle_client.post("/api/cameras/url",
+                                    json={"brand": "nikon", "host": "1.2.3.4"})
+        assert response.status_code == 400
+        assert "hikvision" in response.json()["detail"]
+
+    def test_discovery_reports_what_answered(self, idle_client, monkeypatch):
+        monkeypatch.setattr("carwash.camera.discover_network_cameras",
+                            lambda timeout: [{"address": "192.168.1.50",
+                                              "service_urls": [], "name": "Bay cam",
+                                              "hardware": "", "location": "",
+                                              "likely_source": "rtsp://192.168.1.50:554/",
+                                              "note": "x"}])
+        body = idle_client.get("/api/cameras/discover?timeout=1").json()
+        assert body["found"][0]["name"] == "Bay cam"
+
+    def test_finding_nothing_says_what_that_does_and_does_not_mean(self, idle_client,
+                                                                   monkeypatch):
+        monkeypatch.setattr("carwash.camera.discover_network_cameras",
+                            lambda timeout: [])
+        body = idle_client.get("/api/cameras/discover?timeout=1").json()
+        assert body["found"] == []
+        assert "another subnet" in body["note"]
+
+    def test_a_network_that_blocks_discovery_is_a_503_not_a_crash(self, idle_client,
+                                                                  monkeypatch):
+        from carwash.camera import CameraError
+
+        def refuse(timeout):
+            raise CameraError("could not send a discovery probe on this network")
+
+        monkeypatch.setattr("carwash.camera.discover_network_cameras", refuse)
+        response = idle_client.get("/api/cameras/discover?timeout=1")
+        assert response.status_code == 503
+
+    def test_a_built_address_can_be_used_as_the_camera_source(self, idle_client):
+        """The whole point: build it, then connect to it. A bad address must fail as a
+        400 with a reason, not take the pipeline down."""
+        built = idle_client.post("/api/cameras/url", json={
+            "brand": "hikvision", "host": "127.0.0.1"}).json()["source"]
+        response = idle_client.put("/api/camera", json={"source": built})
+        assert response.status_code in (200, 400)
+        assert idle_client.get("/api/status").status_code == 200
+
+
+class TestConnectionAdvice:
+    """A failing camera should send someone to the right place. Which place depends on
+    how it is attached, and guessing wastes an afternoon on a forecourt."""
+
+    @pytest.mark.parametrize("connection,expected", [
+        ("wifi", "Wi-Fi signal"),
+        ("ethernet", "cable"),
+        ("usb", "one program can open a USB camera"),
+        ("file", "video file still exists"),
+    ])
+    def test_the_advice_matches_how_the_camera_is_attached(self, connection, expected):
+        from carwash.api import _connection_advice
+        from carwash.config import CameraSettings
+        advice = _connection_advice(CameraSettings(source="rtsp://cam/1",
+                                                   connection=connection))
+        assert expected in advice
+
+    def test_auto_works_it_out_from_the_source(self):
+        from carwash.api import _connection_advice
+        from carwash.config import CameraSettings
+        assert "USB" in _connection_advice(CameraSettings(source="0"))
+        assert "network" in _connection_advice(
+            CameraSettings(source="rtsp://cam/1"))
+
+    def test_a_camera_that_keeps_reconnecting_is_flagged_before_it_fails(
+            self, idle_client, settings):
+        """Three reconnects is not a fault — it is the warning sign for a feed that
+        drops out overnight and leaves a shift unbilled."""
+        settings.camera.connection = "wifi"
+        idle_client.pipeline.grabber.stats.reconnects = 4
+        checks = {c["name"]: c for c in idle_client.get("/api/doctor").json()["checks"]}
+        assert "camera:link" in checks
+        assert "reconnected 4 times" in checks["camera:link"]["detail"]
+        assert "Wi-Fi signal" in checks["camera:link"]["fix"]
+
+    def test_a_steady_camera_is_not_flagged(self, idle_client):
+        idle_client.pipeline.grabber.stats.reconnects = 0
+        checks = {c["name"] for c in idle_client.get("/api/doctor").json()["checks"]}
+        assert "camera:link" not in checks

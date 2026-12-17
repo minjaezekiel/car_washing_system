@@ -61,10 +61,38 @@ Set the source in **Setup › Camera**, or on the command line:
 carwash run --camera "rtsp://admin:secret@192.168.1.50:554/Streaming/Channels/101"
 ```
 
-### Finding the RTSP address
+### Wi-Fi, wired, USB — and not Bluetooth
 
-It is in the camera's own web interface, usually under *Network › Advanced › RTSP*. Common
-paths by make:
+A **Wi-Fi camera and a wired CCTV camera are the same thing here.** Both join the network
+and serve video at an address; by the time a frame arrives, nothing can tell which one
+travelled over a radio. So there is no Wi-Fi mode to switch on — there is an address to
+find, and the system helps with that.
+
+**Bluetooth cannot carry a camera feed.** It has no live-video profile in current use and
+nowhere near the bandwidth. Where a camera offers Bluetooth — an action camera, a doorbell
+during setup — it is used to pair and configure the device, after which the video comes
+over Wi-Fi. A `bluetooth://` source is refused with that explanation rather than failing
+later as a mysterious "could not open camera".
+
+A spare Android phone on a charger, running the IP Webcam app, is a genuinely usable Wi-Fi
+camera for a small forecourt: `http://phone-ip:8080/video`.
+
+### Finding the address
+
+```bash
+carwash camera discover     # asks every camera on the network to answer (ONVIF)
+carwash camera makes        # the address recipe for each common make
+carwash camera url --brand hikvision --host 192.168.1.50 \
+                   --username admin --password 'yourpassword'
+carwash camera list         # what is configured, and what is plugged into this machine
+```
+
+The same two tools are in **Setup › Camera**: *Find cameras on the network*, and a box
+that writes the address from the make, the IP address and the login — which also
+percent-escapes the password, a detail that silently breaks hand-written addresses.
+
+Recipes cover Hikvision/HiLook, Dahua/Amcrest/Lorex, Reolink, TP-Link Tapo, Axis, Foscam,
+Uniview, generic ONVIF, generic RTSP, MJPEG, and the IP Webcam and DroidCam phone apps:
 
 | Make | Typical path |
 |---|---|
@@ -72,13 +100,35 @@ paths by make:
 | Dahua | `rtsp://user:pass@ip:554/cam/realmonitor?channel=1&subtype=0` |
 | Axis | `rtsp://user:pass@ip/axis-media/media.amp` |
 | Reolink | `rtsp://user:pass@ip:554/h264Preview_01_main` |
+| TP-Link Tapo | `rtsp://user:pass@ip:554/stream1` |
 | ONVIF generic | `rtsp://user:pass@ip:554/onvif1` |
 
-Test it outside the system first — if VLC cannot open it, neither can this:
+Discovery finding nothing is a normal result, not a fault: a camera will not answer if it
+is on another subnet, on a guest network that blocks multicast, or does not speak ONVIF.
+Its IP address is in your router's device list or its own phone app. Note also that a
+camera's ONVIF address is not its video address — discovery reports the usual default,
+which is a guess; the manual has the real one.
+
+Test an address outside the system first — if VLC cannot open it, neither can this:
 
 ```bash
 ffprobe "rtsp://user:pass@ip:554/path"
 ```
+
+### Recording how the camera is attached
+
+```json
+{"camera": {"source": "rtsp://admin:secret@192.168.1.50:554/stream1",
+            "connection": "wifi"}}
+```
+
+`connection` is optional (`auto`, `usb`, `wifi`, `ethernet`, `file`) and changes no
+behaviour. What it changes is the advice: when the camera drops, the system check tells
+you to look at the Wi-Fi signal or at the cable instead of guessing, and a camera that has
+reconnected three times is flagged as a marginal link — the warning sign for a feed that
+fails overnight and leaves a shift unbilled. A `connection` that contradicts its source,
+such as `wifi` with a USB index, is refused on load, because that is almost always a
+half-edited settings file.
 
 ### Notes that matter in practice
 
@@ -331,10 +381,23 @@ inside the polygon.
 ffprobe "rtsp://user:pass@ip:554/path"     # does anything else see it?
 ```
 
-* Password special characters percent-encoded?
-* Camera reachable — `ping` the IP?
+* Password special characters percent-encoded? `carwash camera url` does this for you.
+* Camera reachable — `ping` the IP? Or `carwash camera discover` to see what answers.
 * Some cameras cap concurrent RTSP clients; close the camera's own web viewer.
 * Try the sub-stream path instead of the main stream.
+* A USB camera can only be opened by one program at a time — close anything else using it.
+
+### The Wi-Fi camera keeps dropping out
+
+The system check reports `camera:link` once the camera has reconnected three times since
+starting. The feed is working, so this is not a failure — it is the warning sign for a
+feed that goes down at 2 a.m. and leaves a whole shift unbilled.
+
+The fixes are physical: move the camera or the access point, add an access point, pick
+2.4 GHz for range or 5 GHz for bandwidth, or run a cable to the forecourt. Nothing in the
+software can rescue a marginal signal; it can only reconnect, which it already does.
+
+Set `camera.connection` to `wifi` or `ethernet` so the advice points at the right thing.
 
 ### The picture has stopped ("no picture")
 

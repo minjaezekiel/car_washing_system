@@ -29,7 +29,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .camera import probe_sources
+from .camera import CameraError, probe_sources
 from .config import Settings, save_settings
 from .currency import CURRENCIES, UnknownCurrency
 from .detection import available_backends
@@ -59,6 +59,26 @@ def _parse_day(value: str | None) -> date | None:
     except ValueError as exc:
         raise HTTPException(400, f"invalid date {value!r}; expected YYYY-MM-DD") from exc
 
+
+
+def _connection_advice(camera: Any) -> str:
+    """What to actually go and check, given how this camera is attached."""
+    from .camera import infer_connection
+
+    attached = getattr(camera, "connection", "auto") or "auto"
+    if attached == "auto":
+        attached = infer_connection(camera.source)
+    if attached in {"wifi", "network"}:
+        return ("Check the camera has power and is on the network: ping its address, and "
+                "check its Wi-Fi signal and password")
+    if attached == "ethernet":
+        return "Check the camera's power, its cable and its switch port"
+    if attached == "usb":
+        return ("Check the camera is plugged in and no other program is using it — only "
+                "one program can open a USB camera at a time")
+    if attached == "file":
+        return "Check the video file still exists at that path"
+    return "Check the camera is connected and not in use by another app"
 
 def create_app(pipeline: Pipeline, settings: Settings,
                repository: Repository | None = None) -> FastAPI:
@@ -170,9 +190,22 @@ def create_app(pipeline: Pipeline, settings: Settings,
                        else f"{settings.camera.source} is not open"
                             + (f": {camera_stats.error}" if camera_stats
                                and camera_stats.error else "")),
-            "fix": None if camera_open else
-                   "Check the camera is connected and not in use by another app",
+            "fix": None if camera_open else _connection_advice(settings.camera),
         })
+
+        # A camera that keeps reconnecting is working, so it is not a failure — but on
+        # Wi-Fi it is the early warning for a feed that will drop out overnight.
+        if camera_open and camera_stats and camera_stats.reconnects >= 3:
+            attached = settings.camera.connection
+            checks.append({
+                "name": "camera:link", "ok": False,
+                "detail": f"reconnected {camera_stats.reconnects} times since starting",
+                "fix": ("Wi-Fi signal at the camera is marginal: move it, add an access "
+                        "point, or run a cable" if attached == "wifi" else
+                        "Check the cable and the switch port" if attached == "ethernet"
+                        else "Check the camera's network link; set camera.connection to "
+                             "wifi or ethernet for better advice"),
+            })
 
         if pipeline.is_stalled:
             # A feed can hold its socket open and still deliver nothing. That looks
@@ -182,7 +215,7 @@ def create_app(pipeline: Pipeline, settings: Settings,
                 "detail": (f"no new frames for over "
                            f"{settings.camera.stall_timeout_s:.0f}s — the feed is open "
                            f"but delivering nothing"),
-                "fix": "Power-cycle the camera, or check the network path to it",
+                "fix": _connection_advice(settings.camera),
             })
 
         checks.append({
@@ -474,8 +507,68 @@ def create_app(pipeline: Pipeline, settings: Settings,
 
     @app.get("/api/cameras", tags=["config"])
     async def cameras() -> dict[str, Any]:
-        """Probe for local camera devices. Slow; the GUI calls it only on demand."""
-        return {"current": settings.camera.source, "devices": probe_sources()}
+        """Probe for local camera devices. Slow; the GUI calls it only on demand.
+
+        Network cameras are not probed here: finding them means waiting on a multicast
+        reply, which does not belong in a page load. See ``/api/cameras/discover``.
+        """
+        from .camera import infer_connection
+        camera = settings.camera
+        return {
+            "current": camera.source,
+            "connection": camera.connection,
+            "attached_as": (infer_connection(camera.source)
+                            if camera.connection == "auto" else camera.connection),
+            "devices": probe_sources(),
+        }
+
+    @app.get("/api/cameras/discover", tags=["config"])
+    async def discover_cameras(
+            timeout: float = Query(3.0, ge=0.5, le=15.0)) -> dict[str, Any]:
+        """Find network cameras — Wi-Fi or wired — on this network, by ONVIF discovery.
+
+        Takes a few seconds by design: it asks and then waits for whatever answers.
+        """
+        from .camera import discover_network_cameras
+        try:
+            found = await asyncio.to_thread(discover_network_cameras, timeout)
+        except CameraError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return {
+            "found": found,
+            "note": ("Nothing found does not mean nothing is there: a camera on another "
+                     "subnet, on guest Wi-Fi, or without ONVIF will not answer. Enter "
+                     "its address by hand." if not found else
+                     "A camera's video address is not always the address below — check "
+                     "its manual or app if the picture does not come through."),
+        }
+
+    @app.get("/api/cameras/makes", tags=["config"])
+    async def camera_makes() -> dict[str, Any]:
+        """Address recipes, so nobody has to find the RTSP path in a manual."""
+        from .camera import STREAM_TEMPLATES
+        return {"makes": [{"brand": t.brand, "label": t.label, "port": t.port,
+                           "notes": t.notes, "example": t.build(
+                               "192.168.1.50", username="user", password="password")}
+                          for t in STREAM_TEMPLATES.values()],
+                "bluetooth": ("Bluetooth cannot carry a camera feed — it is used to pair "
+                              "and configure a camera, after which the video comes over "
+                              "Wi-Fi at one of the addresses above.")}
+
+    @app.post("/api/cameras/url", tags=["config"])
+    async def camera_url(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Build a stream address from a make, a host and a login."""
+        from .camera import build_stream_url
+        try:
+            url = build_stream_url(
+                str(payload.get("brand", "")), str(payload.get("host", "")),
+                username=str(payload.get("username", "")),
+                password=str(payload.get("password", "")),
+                port=int(payload["port"]) if payload.get("port") else None,
+                channel=int(payload.get("channel", 1)))
+        except (CameraError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"source": url}
 
     @app.put("/api/camera", tags=["config"])
     async def set_camera(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
