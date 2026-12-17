@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Car Wash Monitor</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">&#9679;</span>
+    <span id="siteName">Car Wash</span>
+  </div>
+  <div class="live" id="liveBadge" data-state="off">
+    <span class="dot" aria-hidden="true"></span><span id="liveText">connecting</span>
+  </div>
+  <div class="totals">
+    <div class="total"><span class="total-value" id="statVehicles">0</span><span class="total-label">vehicles today</span></div>
+    <div class="total"><span class="total-value" id="statWashed">0</span><span class="total-label">washed</span></div>
+    <div class="total"><span class="total-value" id="statBilled">&mdash;</span><span class="total-label">billed</span></div>
+    <div class="total"><span class="total-value warn" id="statOutstanding">&mdash;</span><span class="total-label">unpaid</span></div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button class="tab is-active" data-view="live" role="tab">Live</button>
+    <button class="tab" data-view="jobs" role="tab">Records</button>
+    <button class="tab" data-view="setup" role="tab">Setup</button>
+  </nav>
+</header>
+
+<main>
+
+<!-- ============ LIVE ============ -->
+<section class="view is-active" id="view-live">
+  <div class="live-grid">
+    <div class="panel video-panel">
+      <div class="panel-head">
+        <h2>Camera</h2>
+        <div class="panel-actions">
+          <label class="switch"><input type="checkbox" id="overlayToggle" checked><span>Show boxes</span></label>
+          <button class="btn btn-ghost" id="btnStartStop">Stop</button>
+        </div>
+      </div>
+      <div class="video-wrap">
+        <img id="videoFeed" alt="Live camera view">
+        <div class="video-empty" id="videoEmpty">Waiting for the camera&hellip;</div>
+      </div>
+      <div class="video-meta" id="videoMeta"></div>
+    </div>
+
+    <div class="panel queue-panel">
+      <div class="panel-head">
+        <h2>On site &amp; awaiting review</h2>
+        <span class="pill" id="queueCount">0</span>
+      </div>
+      <div id="queue" class="queue"></div>
+    </div>
+  </div>
+
+  <div class="panel" id="alertPanel" hidden>
+    <div class="panel-head"><h2>Needs attention</h2></div>
+    <div id="alerts" class="alerts"></div>
+  </div>
+</section>
+
+<!-- ============ RECORDS ============ -->
+<section class="view" id="view-jobs">
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Records</h2>
+      <div class="panel-actions">
+        <input type="date" id="jobDate" aria-label="Date">
+        <select id="jobStatus" aria-label="Status">
+          <option value="">All statuses</option>
+          <option value="awaiting_review">Awaiting review</option>
+          <option value="completed">Completed</option>
+          <option value="pending,in_service">On site</option>
+          <option value="cancelled">Cancelled</option>
+        </select>
+        <select id="jobPayment" aria-label="Payment">
+          <option value="">Any payment</option>
+          <option value="unpaid">Unpaid</option>
+          <option value="paid">Paid</option>
+          <option value="waived">Waived</option>
+          <option value="not_applicable">No charge</option>
+        </select>
+        <input type="search" id="jobPlate" placeholder="Plate&hellip;" aria-label="Plate">
+        <button class="btn btn-ghost" id="btnExport">Export CSV</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="records">
+        <thead><tr>
+          <th>#</th><th>Plate</th><th>Vehicle</th><th>Arrived</th><th>In bay</th>
+          <th>Washed</th><th>Service</th><th class="num">Amount</th><th>Payment</th><th></th>
+        </tr></thead>
+        <tbody id="jobRows"></tbody>
+      </table>
+      <p class="empty" id="jobsEmpty" hidden>No records for this filter.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SETUP ============ -->
+<section class="view" id="view-setup">
+  <div class="setup-grid">
+
+    <div class="panel">
+      <div class="panel-head"><h2>System check</h2>
+        <button class="btn btn-ghost" id="btnDoctor">Re-check</button></div>
+      <div id="doctor" class="checks"><p class="muted">Running checks&hellip;</p></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>Money</h2></div>
+      <div class="field">
+        <label for="currencySelect">Charge customers in</label>
+        <select id="currencySelect"></select>
+        <p class="hint" id="currencyHint"></p>
+      </div>
+      <div class="field" id="rateField" hidden>
+        <label for="rateInput">Exchange rate</label>
+        <div class="row">
+          <input type="text" id="rateInput" inputmode="decimal">
+          <button class="btn" id="btnSaveRate">Save rate</button>
+        </div>
+        <p class="hint" id="rateHint"></p>
+      </div>
+      <h3>Price list</h3>
+      <table class="prices"><tbody id="priceRows"></tbody></table>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><h2>Camera</h2></div>
+      <div class="field">
+        <label for="cameraSource">Source</label>
+        <div class="row">
+          <input type="text" id="cameraSource" placeholder="0, or rtsp://user:pass@host/stream">
+          <button class="btn" id="btnSaveCamera">Connect</button>
+        </div>
+        <p class="hint">A number for a USB or built-in camera, an <code>rtsp://</code> or
+           <code>http://</code> address for a CCTV camera, or the path to a video file.</p>
+      </div>
+      <div id="cameraList" class="camera-list"></div>
+      <button class="btn btn-ghost" id="btnProbe">Find cameras</button>
+    </div>
+
+    <div class="panel zone-panel">
+      <div class="panel-head">
+        <h2>Wash bay areas</h2>
+        <span class="pill" id="zoneCount">0</span>
+      </div>
+      <p class="hint">Click on the picture to place corners around an area, then save it.
+         A car is only counted as washed if it stays inside a <strong>wash bay</strong>.</p>
+      <div class="zone-editor">
+        <div class="zone-canvas-wrap">
+          <img id="zoneStill" alt="Camera still for drawing areas">
+          <canvas id="zoneCanvas"></canvas>
+        </div>
+        <div class="zone-controls">
+          <div class="row">
+            <input type="text" id="zoneName" placeholder="Area name" value="Wash bay">
+            <select id="zoneRole">
+              <option value="bay">Wash bay</option>
+              <option value="entry">Entry lane</option>
+              <option value="exit">Exit lane</option>
+              <option value="ignore">Ignore this area</option>
+            </select>
+          </div>
+          <div class="row">
+            <button class="btn" id="btnAddZone" disabled>Add area</button>
+            <button class="btn btn-ghost" id="btnUndoPoint" disabled>Undo corner</button>
+            <button class="btn btn-ghost" id="btnRefreshStill">New picture</button>
+          </div>
+          <ul class="zone-list" id="zoneList"></ul>
+          <button class="btn btn-primary" id="btnSaveZones">Save areas</button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+</main>
+
+<!-- review dialog -->
+<dialog id="reviewDialog" class="dialog">
+  <form method="dialog" class="dialog-body">
+    <h2 id="dlgTitle">Review vehicle</h2>
+    <div class="dlg-shots" id="dlgShots"></div>
+    <div class="dlg-evidence"><strong>What the system saw</strong><ul id="dlgReasons"></ul></div>
+    <div class="field">
+      <label for="dlgPlate">Plate number</label>
+      <input type="text" id="dlgPlate" placeholder="e.g. T123ABC" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="dlgService">Service given</label>
+      <select id="dlgService"></select>
+    </div>
+    <div class="field">
+      <label for="dlgNote">Note (optional)</label>
+      <input type="text" id="dlgNote" autocomplete="off">
+    </div>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" value="cancel">Close</button>
+      <button class="btn btn-warn" id="dlgNotWashed" type="button">Not washed &mdash; no charge</button>
+      <button class="btn btn-primary" id="dlgWashed" type="button">Confirm wash</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

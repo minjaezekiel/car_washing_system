@@ -1,2 +1,32 @@
-env
-__pycache__
+# Virtual environments
+env/
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Model weights are build artefacts, not source. They are fetched and SHA-256 verified
+# by 'carwash model fetch'. The original repository committed a 100 MB *truncated*
+# yolov3.weights, so every clone reproduced the bug that broke detection.
+models/*.onnx
+models/*.weights
+models/*.pt
+models/*.part
+models/*.corrupt
+
+# Runtime data: recordings, snapshots, the database and local settings.
+data/
+!data/.gitkeep
+
+# OS and editor
+.DS_Store
+.vscode/
+.idea/
